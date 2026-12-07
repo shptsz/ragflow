@@ -1004,6 +1004,7 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 		Limit:              size,
 		OrderBy:            orderBy,
 		IncludeUnavailable: req.AvailableInt == nil,
+		KeywordList:        len(matchExprs) > 0,
 		SelectFields: []string{
 			"id",
 			"content_with_weight",

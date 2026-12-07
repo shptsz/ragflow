@@ -1014,6 +1014,13 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		}
 	}
 
+	keywordList := req.KeywordList
+	if keywordList && (!hasTextMatch || hasVectorMatch || matchText == nil || len(req.MatchExprs) != 1) {
+		return nil, fmt.Errorf("keyword list search requires exactly one text match expression")
+	}
+	multipleTables := totalSearchTableCount(req.IndexNames, req.KbIDs) > 1
+	keywordScoreExpr := keywordListScoreExpr(isSkillIndex, isMemoryIndex)
+
 	// Infinity binds a "_score" projection to SCORE(), which it allows only with
 	// MATCH TEXT/TENSOR or Fusion — otherwise 3013. Elasticsearch tolerates
 	// "_score" for every shape, so callers pass it unconditionally (the nav
@@ -1051,6 +1058,12 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	if hasVectorMatch && matchDense != nil && matchDense.VectorColumnName != "" {
 		outputColumns = append(outputColumns, matchDense.VectorColumnName)
 	}
+	if keywordList {
+		if !isSkillIndex {
+			outputColumns = ensureColumnPresent(outputColumns, "id")
+		}
+		outputColumns = append(outputColumns, fmt.Sprintf("%s AS %s", keywordScoreExpr, keywordListScoreColumn))
+	}
 
 	var filterParts []string
 
@@ -1085,7 +1098,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		}
 	}
 
-	orderBy := req.OrderBy
+	orderBy := withIDTieBreaker(req.OrderBy, !isSkillIndex)
 	mergeMemoryOrder := isMemoryIndex && !hasTextMatch && !hasVectorMatch && orderBy != nil && len(orderBy.Fields) > 0
 	var rankFeature map[string]float64
 	if req.RankFeature != nil {
@@ -1213,7 +1226,6 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 				}
 			}
 			filterStr := strings.Join(tableFilterParts, " AND ")
-			table := tbl.Output(tableOutputColumns)
 
 			var textFields []string
 			if matchText != nil && len(matchText.Fields) > 0 {
@@ -1247,6 +1259,35 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 
 			hasTextMatch := questionText != ""
 			hasVectorMatch := len(vectorData) > 0
+
+			var keywordTableTotal int64
+			if keywordList {
+				// Count the same full-text predicate without a top-N or page window.
+				minMatchStr := common.FormatMinimumShouldMatchPercent(minMatch)
+				predicate := buildKeywordListCountPredicate(fields, questionText, minMatchStr, filterStr)
+				countDF, countErr := tbl.Output([]string{"count(*) AS " + keywordListCountColumn}).Filter(predicate).ToDataFrame()
+				if countErr != nil {
+					common.Warn("Infinity keyword list count failed",
+						zap.String("tableName", tableName),
+						zap.String("predicate", predicate),
+						zap.Error(countErr))
+					if isConnectionLevelError(countErr) {
+						e.client.dropConnectionFor(db, "Search")
+					}
+					if queryErr == nil {
+						queryErr = fmt.Errorf("count table %s: %w", tableName, countErr)
+					}
+					continue
+				}
+				keywordTableTotal = sumInfinityCountColumn(countDF.ColumnData, keywordListCountColumn)
+				totalHits += keywordTableTotal
+				if keywordTableTotal == 0 || (!multipleTables && offset >= int(keywordTableTotal)) {
+					continue
+				}
+			}
+
+			table := tbl.Output(tableOutputColumns)
+
 			// Add text match if question is provided
 			if hasTextMatch {
 				extraOptions := map[string]string{
@@ -1271,7 +1312,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 					extraOptions["original_query"] = originalQuery
 				}
 
-				table = table.MatchText(fields, questionText, textTopN, extraOptions)
+				matchTopN := textTopN
+				if keywordList {
+					matchTopN = int(keywordTableTotal)
+				}
+				table = table.MatchText(fields, questionText, matchTopN, extraOptions)
 
 				common.Debug(fmt.Sprintf(
 					"MatchTextExpr:\n"+
@@ -1279,7 +1324,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 						"    matching_text=%s\n"+
 						"    topn=%d\n"+
 						"    extra_options=%v",
-					fields, questionText, textTopN, extraOptions,
+					fields, questionText, matchTopN, extraOptions,
 				))
 			}
 
@@ -1376,7 +1421,16 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			}
 
 			// Add order_by if provided
-			if orderBy != nil && len(orderBy.Fields) > 0 {
+			if keywordList {
+				// Sort all matches before slicing; a top-N prefix can drop tied IDs.
+				sortFields := [][2]interface{}{
+					{keywordScoreExpr, infinity.SortTypeDesc},
+				}
+				if !isSkillIndex {
+					sortFields = append(sortFields, [2]interface{}{"id", infinity.SortTypeAsc})
+				}
+				table = table.Sort(sortFields)
+			} else if orderBy != nil && len(orderBy.Fields) > 0 {
 				var sortFields [][2]interface{}
 				for _, orderField := range orderBy.Fields {
 					sortType := infinity.SortTypeAsc
@@ -1395,7 +1449,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			}
 
 			// Set limit and offset
-			if mergeMemoryOrder {
+			if (keywordList && multipleTables) || mergeMemoryOrder {
 				table = table.Limit(pageSize + offset)
 			} else {
 				table = table.Limit(pageSize)
@@ -1455,9 +1509,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 				}
 			}
 
-			// Parse total_hits_count from ExtraInfo
+			// Parse total_hits_count from ExtraInfo (keywordList already counted all matches above)
 			var tableTotal int64
-			if df.ExtraInfo != "" {
+			if keywordList {
+				tableTotal = keywordTableTotal
+			} else if df.ExtraInfo != "" {
 				var extraResult map[string]interface{}
 				if err := json.Unmarshal([]byte(df.ExtraInfo), &extraResult); err == nil {
 					if count, ok := extraResult["total_hits_count"].(float64); ok {
@@ -1483,7 +1539,9 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			}
 
 			allResults = append(allResults, searchResult.Chunks...)
-			totalHits += searchResult.Total
+			if !keywordList {
+				totalHits += searchResult.Total
+			}
 		}
 	}
 
@@ -1496,13 +1554,17 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		} else if hasVectorMatch {
 			scoreColumn = "SIMILARITY"
 		}
-		pagerankField := common.PAGERANK_FLD
-		if isSkillIndex || isMemoryIndex {
-			pagerankField = "" // Skill and memory indexes have no pagerank field
-		}
+		if keywordList {
+			allResults = applyKeywordListOrdering(allResults, scoreColumn, offset, pageSize, multipleTables)
+		} else {
+			pagerankField := common.PAGERANK_FLD
+			if isSkillIndex || isMemoryIndex {
+				pagerankField = "" // Skill and memory indexes have no pagerank field
+			}
 
-		allResults = calculateScores(allResults, scoreColumn, pagerankField)
-		allResults = sortByScore(allResults, len(allResults))
+			allResults = calculateScores(allResults, scoreColumn, pagerankField)
+			allResults = sortByScore(allResults, len(allResults))
+		}
 	}
 
 	if mergeMemoryOrder {
