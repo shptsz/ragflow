@@ -53,6 +53,10 @@ type SearchRequest struct {
 	// Sorting and ranking
 	OrderBy     *OrderByExpr       // Order by expression (asc/desc on fields)
 	RankFeature map[string]float64 // Rank features for learning to rank
+
+	// KeywordList requests complete, deterministically-ordered full-text pagination
+	// (used by chunk listing with keywords) instead of a bounded top-N window.
+	KeywordList bool
 }
 
 // SearchResult unified search result for all engines

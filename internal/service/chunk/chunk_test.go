@@ -353,6 +353,9 @@ func TestListSortsChunksByDocumentPosition(t *testing.T) {
 	if !engine.searchReq.IncludeUnavailable {
 		t.Fatal("management chunk list must include disabled parent chunks")
 	}
+	if engine.searchReq.KeywordList {
+		t.Fatal("unfiltered chunk list must not set KeywordList")
+	}
 	// Parent rows must not be filtered out: they are listed after their children
 	// on every engine (MaterializeParentChunks numbers them past the source
 	// chunks), and excluding them by doc_type_kwd made the list engine-agnostic
@@ -766,6 +769,9 @@ func TestListBuildsMatchTextExprForKeywords(t *testing.T) {
 	}
 	if engine.searchReq.Offset != 5 || engine.searchReq.Limit != 5 {
 		t.Fatalf("pagination = offset %d limit %d, want offset 5 limit 5", engine.searchReq.Offset, engine.searchReq.Limit)
+	}
+	if !engine.searchReq.KeywordList {
+		t.Fatal("keyword chunk list must set KeywordList=true")
 	}
 	if !reflect.DeepEqual(engine.searchReq.KbIDs, []string{datasetID}) {
 		t.Fatalf("KbIDs = %#v, want %#v", engine.searchReq.KbIDs, []string{datasetID})
