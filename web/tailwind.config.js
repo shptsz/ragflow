@@ -36,7 +36,7 @@ module.exports = {
         input: 'hsl(var(--input))',
         ring: 'hsl(var(--ring))',
         background: 'hsl(var(--background))',
-        foreground: 'var(--colors-text-neutral-strong)',
+        foreground: 'rgb(var(--text-primary) / <alpha-value>)',
 
         'text-badge': 'var(--text-badge)',
         'text-title': 'var(--text-title)',
@@ -103,10 +103,6 @@ module.exports = {
           DEFAULT: 'hsl(var(--primary))',
           foreground: 'hsl(var(--primary-foreground))',
         },
-        secondary: {
-          DEFAULT: 'var(--background-inverse-strong)',
-          foreground: 'var(--background-inverse-strong-foreground)',
-        },
         destructive: {
           DEFAULT: 'hsl(var(--destructive))',
           foreground: 'hsl(var(--destructive-foreground))',
@@ -123,10 +119,6 @@ module.exports = {
           DEFAULT: 'hsl(var(--popover))',
           foreground: 'hsl(var(--popover-foreground))',
         },
-        card: {
-          DEFAULT: 'var(--background-inverse-standard)',
-          foreground: 'var(--background-inverse-standard-foreground)',
-        },
         sidebar: {
           DEFAULT: 'hsl(var(--sidebar-background))',
           foreground: 'hsl(var(--sidebar-foreground))',
@@ -139,6 +131,7 @@ module.exports = {
       backgroundImage: {
         'metallic-gradient':
           'linear-gradient(104deg, rgb(var(--text-primary)) 30%, var(--metallic) 50%, rgb(var(--text-primary)) 70%)',
+        'accent-gradient': `linear-gradient(1.08deg, rgb(var(--accent-primary)) 0%, #42ffa4 100%)`,
       },
       borderRadius: {
         px: '1px',
